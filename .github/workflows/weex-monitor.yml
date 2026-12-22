@@ -1,0 +1,47 @@
+name: WEEX Futures Moves
+
+on:
+  schedule:
+    # Every hour at :50 UTC. Minutes match the local UTC+7 clock.
+    - cron: "50 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_telegram:
+        description: "Send a test message to Telegram instead of running the check"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weex-futures-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Test Telegram notification
+        if: ${{ inputs.test_telegram == true }}
+        env:
+          WEEX_TELEGRAM_TOKEN: ${{ secrets.WEEX_TELEGRAM_TOKEN }}
+          WEEX_TELEGRAM_CHAT_ID: ${{ secrets.WEEX_TELEGRAM_CHAT_ID }}
+        run: node weex-move-monitor.mjs --test-telegram
+
+      - name: Check WEEX futures
+        if: ${{ inputs.test_telegram != true }}
+        env:
+          WEEX_TELEGRAM_TOKEN: ${{ secrets.WEEX_TELEGRAM_TOKEN }}
+          WEEX_TELEGRAM_CHAT_ID: ${{ secrets.WEEX_TELEGRAM_CHAT_ID }}
+        run: node weex-move-monitor.mjs --no-sound
