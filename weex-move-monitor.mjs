@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * WEEX USDT-фьючерсы: поиск пар с резким движением цены.
+ * WEEX USDT-фьючерсы: поиск пар с резким ростом цены.
  *
  * Проверяет все активные крипто-пары к USDT (underlyingType === "COIN") на WEEX
  * и печатает отчёт по парам, у которых:
- *   - |изменение цены за последний 1 час|  > 10%
- *   - |изменение цены за последние 4 часа| > 30%
+ *   - цена выросла за последние 15 минут более чем на 10%
+ *   - цена выросла за последний 1 час более чем на 10%
+ *   - цена выросла за последние 4 часа более чем на 30%
  *
  * Цена «сейчас» берётся из 24h-тикера (lastPrice), цена 1ч/4ч назад — из
  * 5-минутных свечей. История запрашивается заново при каждом запуске, поэтому
@@ -26,6 +27,7 @@ const KLINE_LIMIT = 50; // 50 * 5m = 4h10m истории
 const BUCKET_MS = 5 * 60 * 1000;
 const THRESH_1H = 0.10;
 const THRESH_4H = 0.30;
+const THRESH_15M = 0.10;
 const REQUEST_TIMEOUT_MS = 20_000;
 const CONCURRENCY = 8;
 const RATE_PER_SECOND = 25; // лимит WEEX: 500 weight / 10 сек; держимся с запасом
@@ -165,13 +167,13 @@ async function sendTelegram(text) {
 
 function buildTelegramMessage(now, alerts, checked) {
   const rows = alerts.map((a) => {
-    const flags = [a.hit1 ? '1ч' : null, a.hit4 ? '4ч' : null].filter(Boolean).join('+');
-    return `${a.symbol}: ${fmtPrice(a.price)} | 1ч ${fmtPct(a.chg1)} | 4ч ${fmtPct(a.chg4)} | ${flags}`;
+    const flags = [a.hit15 ? '15м' : null, a.hit1 ? '1ч' : null, a.hit4 ? '4ч' : null].filter(Boolean).join('+');
+    return `${a.symbol}: ${fmtPrice(a.price)} | 15м ${fmtPct(a.chg15)} | 1ч ${fmtPct(a.chg1)} | 4ч ${fmtPct(a.chg4)} | ${flags}`;
   });
   let text = [
-    `🔔 WEEX Futures: сработало пар — ${alerts.length} (проверено ${checked})`,
+    `🔔 WEEX Futures: выросло пар — ${alerts.length} (проверено ${checked})`,
     `${fmtTime(now, 'Asia/Saigon')} (UTC+7)`,
-    'Порог: |Δ1ч| > 10% или |Δ4ч| > 30%',
+    'Порог: рост > 10% за 15м, > 10% за 1ч или > 30% за 4ч',
     '',
     ...rows,
   ].join('\n');
@@ -220,7 +222,7 @@ function parseKlines(rows) {
 }
 
 /** Цена на момент targetCloseTime: close последней свечи, закрывшейся не позже цели. */
-function priceAt(klines, targetCloseTime) {
+function priceAt(klines, targetCloseTime, toleranceMs = 15 * 60 * 1000) {
   let best = null;
   for (const candle of klines) {
     if (candle.closeTime <= targetCloseTime) best = candle;
@@ -228,7 +230,7 @@ function priceAt(klines, targetCloseTime) {
   }
   if (!best) return null;
   // Нет данных у самой границы (дыра/только что листинг) — не считаем движение.
-  if (targetCloseTime - best.closeTime > 15 * 60 * 1000) return null;
+  if (targetCloseTime - best.closeTime > toleranceMs) return null;
   return best.close;
 }
 
@@ -314,6 +316,7 @@ async function main() {
     .filter((item) => item.ticker && Number(item.ticker.lastPrice) > 0);
 
   const currentBucket = Math.floor(now / BUCKET_MS) * BUCKET_MS;
+  const target15m = currentBucket - 15 * 60 * 1000;
   const target1h = currentBucket - 60 * 60 * 1000;
   const target4h = currentBucket - 4 * 60 * 60 * 1000;
 
@@ -334,27 +337,33 @@ async function main() {
         );
         const klines = parseKlines(rows);
         const lastPrice = Number(ticker.lastPrice);
+        const p15 = priceAt(klines, target15m, 5 * 60 * 1000);
         const p1 = priceAt(klines, target1h);
         const p4 = priceAt(klines, target4h);
         checked += 1;
 
+        const chg15 = p15 ? (lastPrice - p15) / p15 : null;
         const chg1 = p1 ? (lastPrice - p1) / p1 : null;
         const chg4 = p4 ? (lastPrice - p4) / p4 : null;
-        if (chg1 === null || chg4 === null) historyMissing += 1;
+        if (chg15 === null || chg1 === null || chg4 === null) historyMissing += 1;
 
-        const hit1 = chg1 !== null && Math.abs(chg1) > THRESH_1H;
-        const hit4 = chg4 !== null && Math.abs(chg4) > THRESH_4H;
-        if (hit1 || hit4) {
+        const hit15 = chg15 !== null && chg15 > THRESH_15M;
+        const hit1 = chg1 !== null && chg1 > THRESH_1H;
+        const hit4 = chg4 !== null && chg4 > THRESH_4H;
+        if (hit15 || hit1 || hit4) {
           alerts.push({
             symbol,
             price: lastPrice,
+            chg15,
             chg1,
             chg4,
+            hit15,
             hit1,
             hit4,
             score: Math.max(
-              chg1 === null ? 0 : Math.abs(chg1) / THRESH_1H,
-              chg4 === null ? 0 : Math.abs(chg4) / THRESH_4H,
+              chg15 === null ? 0 : Math.max(0, chg15) / THRESH_15M,
+              chg1 === null ? 0 : Math.max(0, chg1) / THRESH_1H,
+              chg4 === null ? 0 : Math.max(0, chg4) / THRESH_4H,
             ),
           });
         }
@@ -377,31 +386,33 @@ async function main() {
   alerts.sort((a, b) => b.score - a.score);
 
   const lines = [];
-  lines.push('📊 WEEX Futures (USDT) — резкие движения цены');
+  lines.push('📊 WEEX Futures (USDT) — резкий рост цены');
   lines.push(`Время проверки: ${fmtTime(now, 'Asia/Saigon')} (UTC+7) / ${fmtTime(now, 'UTC')} UTC`);
   lines.push(
-    `Порог: |Δ за 1ч| > ${THRESH_1H * 100}% или |Δ за 4ч| > ${THRESH_4H * 100}%. ` +
+    `Порог: рост > ${THRESH_15M * 100}% за 15мин, > ${THRESH_1H * 100}% за 1ч или > ${THRESH_4H * 100}% за 4ч. ` +
       `Проверено крипто-пар: ${checked}.`,
   );
   lines.push('');
 
   if (alerts.length === 0) {
-    lines.push('Срабатываний нет: ни одна пара не прошла порог.');
+    lines.push(
+      'Срабатываний нет: ни одна пара не выросла больше чем на 10% за 15 минут, больше чем на 10% за 1 час или больше чем на 30% за 4 часа.',
+    );
   } else {
-    lines.push(`🔔 Сработало пар: ${alerts.length}`);
+    lines.push(`🔔 Выросло пар: ${alerts.length}`);
     lines.push('');
-    lines.push('| Пара | Цена | За 1ч | За 4ч | Сработало |');
-    lines.push('|---|---:|---:|---:|---|');
+    lines.push('| Пара | Цена | За 15м | За 1ч | За 4ч | Сработало |');
+    lines.push('|---|---:|---:|---:|---:|---|');
     for (const a of alerts) {
-      const reason = [a.hit1 ? '1ч > 10%' : null, a.hit4 ? '4ч > 30%' : null]
+      const reason = [a.hit15 ? '15м > 10%' : null, a.hit1 ? '1ч > 10%' : null, a.hit4 ? '4ч > 30%' : null]
         .filter(Boolean)
         .join(', ');
       lines.push(
-        `| ${a.symbol} | ${fmtPrice(a.price)} | ${fmtPct(a.chg1)} | ${fmtPct(a.chg4)} | ${reason} |`,
+        `| ${a.symbol} | ${fmtPrice(a.price)} | ${fmtPct(a.chg15)} | ${fmtPct(a.chg1)} | ${fmtPct(a.chg4)} | ${reason} |`,
       );
     }
     lines.push('');
-    lines.push('Δ считается от цены ~1 час и ~4 часа назад по 5-минутным свечам до последней цены.');
+    lines.push('Рост считается от цены ~15 минут, ~1 час и ~4 часа назад по 5-минутным свечам до последней цены.');
   }
 
   const notes = [];
