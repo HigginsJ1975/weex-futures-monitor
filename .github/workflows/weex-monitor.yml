@@ -1,9 +1,9 @@
-name: WEEX Futures Moves
+name: WEEX Futures Rises
 
 on:
   schedule:
-    # Every hour at :50 UTC. Minutes match the local UTC+7 clock.
-    - cron: "50 * * * *"
+    # Every 15 minutes.
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       test_telegram:
