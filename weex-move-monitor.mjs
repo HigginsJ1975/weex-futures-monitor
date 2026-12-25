@@ -7,6 +7,7 @@
  *   - цена выросла за последние 15 минут более чем на 10%
  *   - цена выросла за последний 1 час более чем на 10%
  *   - цена выросла за последние 4 часа более чем на 30%
+ *   - цена выросла за последние 24 часа более чем на 50%
  *
  * Цена «сейчас» берётся из 24h-тикера (lastPrice), цена 1ч/4ч назад — из
  * 5-минутных свечей. История запрашивается заново при каждом запуске, поэтому
@@ -23,11 +24,12 @@ import { fileURLToPath } from 'node:url';
 
 const API_BASE = 'https://api-contract.weex.com/capi/v3';
 const KLINE_INTERVAL = '5m';
-const KLINE_LIMIT = 50; // 50 * 5m = 4h10m истории
+const KLINE_LIMIT = 300; // 300 * 5m = 25h истории
 const BUCKET_MS = 5 * 60 * 1000;
 const THRESH_1H = 0.10;
 const THRESH_4H = 0.30;
 const THRESH_15M = 0.10;
+const THRESH_24H = 0.50;
 const REQUEST_TIMEOUT_MS = 20_000;
 const CONCURRENCY = 8;
 const RATE_PER_SECOND = 25; // лимит WEEX: 500 weight / 10 сек; держимся с запасом
@@ -167,13 +169,13 @@ async function sendTelegram(text) {
 
 function buildTelegramMessage(now, alerts, checked) {
   const rows = alerts.map((a) => {
-    const flags = [a.hit15 ? '15м' : null, a.hit1 ? '1ч' : null, a.hit4 ? '4ч' : null].filter(Boolean).join('+');
-    return `${a.symbol}: ${fmtPrice(a.price)} | 15м ${fmtPct(a.chg15)} | 1ч ${fmtPct(a.chg1)} | 4ч ${fmtPct(a.chg4)} | ${flags}`;
+    const flags = [a.hit15 ? '15м' : null, a.hit1 ? '1ч' : null, a.hit4 ? '4ч' : null, a.hit24 ? '24ч' : null].filter(Boolean).join('+');
+    return `${a.symbol}: ${fmtPrice(a.price)} | 15м ${fmtPct(a.chg15)} | 1ч ${fmtPct(a.chg1)} | 4ч ${fmtPct(a.chg4)} | 24ч ${fmtPct(a.chg24)} | ${flags}`;
   });
   let text = [
     `🔔 WEEX Futures: выросло пар — ${alerts.length} (проверено ${checked})`,
     `${fmtTime(now, 'Asia/Saigon')} (UTC+7)`,
-    'Порог: рост > 10% за 15м, > 10% за 1ч или > 30% за 4ч',
+    'Порог: рост > 10% за 15м, > 10% за 1ч, > 30% за 4ч или > 50% за 24ч',
     '',
     ...rows,
   ].join('\n');
@@ -319,6 +321,7 @@ async function main() {
   const target15m = currentBucket - 15 * 60 * 1000;
   const target1h = currentBucket - 60 * 60 * 1000;
   const target4h = currentBucket - 4 * 60 * 60 * 1000;
+  const target24h = currentBucket - 24 * 60 * 60 * 1000;
 
   const failures = [];
   let historyMissing = 0;
@@ -340,30 +343,36 @@ async function main() {
         const p15 = priceAt(klines, target15m, 5 * 60 * 1000);
         const p1 = priceAt(klines, target1h);
         const p4 = priceAt(klines, target4h);
+        const p24 = priceAt(klines, target24h);
         checked += 1;
 
         const chg15 = p15 ? (lastPrice - p15) / p15 : null;
         const chg1 = p1 ? (lastPrice - p1) / p1 : null;
         const chg4 = p4 ? (lastPrice - p4) / p4 : null;
-        if (chg15 === null || chg1 === null || chg4 === null) historyMissing += 1;
+        const chg24 = p24 ? (lastPrice - p24) / p24 : null;
+        if (chg15 === null || chg1 === null || chg4 === null || chg24 === null) historyMissing += 1;
 
         const hit15 = chg15 !== null && chg15 > THRESH_15M;
         const hit1 = chg1 !== null && chg1 > THRESH_1H;
         const hit4 = chg4 !== null && chg4 > THRESH_4H;
-        if (hit15 || hit1 || hit4) {
+        const hit24 = chg24 !== null && chg24 > THRESH_24H;
+        if (hit15 || hit1 || hit4 || hit24) {
           alerts.push({
             symbol,
             price: lastPrice,
             chg15,
             chg1,
             chg4,
+            chg24,
             hit15,
             hit1,
             hit4,
+            hit24,
             score: Math.max(
               chg15 === null ? 0 : Math.max(0, chg15) / THRESH_15M,
               chg1 === null ? 0 : Math.max(0, chg1) / THRESH_1H,
               chg4 === null ? 0 : Math.max(0, chg4) / THRESH_4H,
+              chg24 === null ? 0 : Math.max(0, chg24) / THRESH_24H,
             ),
           });
         }
@@ -389,34 +398,34 @@ async function main() {
   lines.push('📊 WEEX Futures (USDT) — резкий рост цены');
   lines.push(`Время проверки: ${fmtTime(now, 'Asia/Saigon')} (UTC+7) / ${fmtTime(now, 'UTC')} UTC`);
   lines.push(
-    `Порог: рост > ${THRESH_15M * 100}% за 15мин, > ${THRESH_1H * 100}% за 1ч или > ${THRESH_4H * 100}% за 4ч. ` +
+    `Порог: рост > ${THRESH_15M * 100}% за 15мин, > ${THRESH_1H * 100}% за 1ч, > ${THRESH_4H * 100}% за 4ч или > ${THRESH_24H * 100}% за 24ч. ` +
       `Проверено крипто-пар: ${checked}.`,
   );
   lines.push('');
 
   if (alerts.length === 0) {
     lines.push(
-      'Срабатываний нет: ни одна пара не выросла больше чем на 10% за 15 минут, больше чем на 10% за 1 час или больше чем на 30% за 4 часа.',
+      'Срабатываний нет: ни одна пара не выросла больше чем на 10% за 15 минут, больше чем на 10% за 1 час, больше чем на 30% за 4 часа или больше чем на 50% за 24 часа.',
     );
   } else {
     lines.push(`🔔 Выросло пар: ${alerts.length}`);
     lines.push('');
-    lines.push('| Пара | Цена | За 15м | За 1ч | За 4ч | Сработало |');
-    lines.push('|---|---:|---:|---:|---:|---|');
+    lines.push('| Пара | Цена | За 15м | За 1ч | За 4ч | За 24ч | Сработало |');
+    lines.push('|---|---:|---:|---:|---:|---:|---|');
     for (const a of alerts) {
-      const reason = [a.hit15 ? '15м > 10%' : null, a.hit1 ? '1ч > 10%' : null, a.hit4 ? '4ч > 30%' : null]
+      const reason = [a.hit15 ? '15м > 10%' : null, a.hit1 ? '1ч > 10%' : null, a.hit4 ? '4ч > 30%' : null, a.hit24 ? '24ч > 50%' : null]
         .filter(Boolean)
         .join(', ');
       lines.push(
-        `| ${a.symbol} | ${fmtPrice(a.price)} | ${fmtPct(a.chg15)} | ${fmtPct(a.chg1)} | ${fmtPct(a.chg4)} | ${reason} |`,
+        `| ${a.symbol} | ${fmtPrice(a.price)} | ${fmtPct(a.chg15)} | ${fmtPct(a.chg1)} | ${fmtPct(a.chg4)} | ${fmtPct(a.chg24)} | ${reason} |`,
       );
     }
     lines.push('');
-    lines.push('Рост считается от цены ~15 минут, ~1 час и ~4 часа назад по 5-минутным свечам до последней цены.');
+    lines.push('Рост считается от цены ~15 минут, ~1 час, ~4 часа и ~24 часа назад по 5-минутным свечам до последней цены.');
   }
 
   const notes = [];
-  if (historyMissing > 0) notes.push(`недостаточно истории 1ч/4ч: ${historyMissing} пар`);
+  if (historyMissing > 0) notes.push(`недостаточно истории 15м/1ч/4ч/24ч: ${historyMissing} пар`);
   if (failures.length > 0) {
     notes.push(
       `ошибки запроса: ${failures.length} пар (${failures
