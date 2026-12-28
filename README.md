@@ -1,6 +1,6 @@
 # WEEX Futures Rises — GitHub Actions
 
-Check every 15 minutes of all active WEEX crypto/USDT futures pairs for price rises >10% in 15 minutes, >10% in 1 hour, >30% in 4 hours or >50% in 24 hours, with Telegram notifications.
+Check every 15 minutes of all WEEX crypto/USDT futures pairs with market data for price rises >10% in 15 minutes, >10% in 1 hour, >30% in 4 hours or >50% in 24 hours, with Telegram notifications.
 
 ## Setup
 
