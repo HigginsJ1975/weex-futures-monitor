@@ -2,7 +2,8 @@
 /**
  * WEEX USDT-фьючерсы: поиск пар с резким ростом цены.
  *
- * Проверяет все активные крипто-пары к USDT (underlyingType === "COIN") на WEEX
+ * Проверяет все крипто-пары к USDT (underlyingType === "COIN") на WEEX,
+ * по которым есть рыночные данные
  * и печатает отчёт по парам, у которых:
  *   - цена выросла за последние 15 минут более чем на 10%
  *   - цена выросла за последний 1 час более чем на 10%
@@ -296,24 +297,19 @@ async function main() {
     // fallback: локальное время
   }
 
-  const [symbols, tickers, exchangeInfo] = await Promise.all([
-    requestJson('/market/apiTradingSymbols'),
+  const [tickers, exchangeInfo] = await Promise.all([
     requestJson('/market/ticker/24hr'),
     requestJson('/market/exchangeInfo'),
   ]);
 
-  const active = new Set(Array.isArray(symbols) ? symbols : []);
-  const cryptoUsdt = new Set(
-    (Array.isArray(exchangeInfo?.symbols) ? exchangeInfo.symbols : [])
-      .filter((s) => s && s.quoteAsset === 'USDT' && s.underlyingType === 'COIN')
-      .map((s) => s.symbol),
-  );
   const tickerBySymbol = new Map(
     (Array.isArray(tickers) ? tickers : []).map((t) => [t.symbol, t]),
   );
+  const cryptoUsdt = (Array.isArray(exchangeInfo?.symbols) ? exchangeInfo.symbols : [])
+    .filter((s) => s && s.quoteAsset === 'USDT' && s.underlyingType === 'COIN')
+    .map((s) => s.symbol);
 
-  const selected = [...active]
-    .filter((symbol) => cryptoUsdt.has(symbol))
+  const selected = cryptoUsdt
     .map((symbol) => ({ symbol, ticker: tickerBySymbol.get(symbol) }))
     .filter((item) => item.ticker && Number(item.ticker.lastPrice) > 0);
 
